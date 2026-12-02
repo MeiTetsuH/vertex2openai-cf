@@ -1,6 +1,106 @@
 # Validation and performance history
 
-This record preserves measurements from v1.x through v2.1.3. **Wall time, local CPU and Cloudflare CPU are different measurements.** Historical values are not a controlled cross-version benchmark. See the [README](../README.md#deploy) for current deployment guidance.
+This record preserves measurements from v2.0.0 through v2.1.6. **Wall time, local CPU and Cloudflare CPU are different measurements.** Historical values are not a controlled cross-version benchmark. See the [README](../README.md#deploy) for current deployment guidance.
+
+## Gemini 4 Neon compatibility, v2.1.6 — 2026-12-02
+
+The compatibility release passed `npm run verify`: **296/296 unit tests**, with **99.84% line**, **93.63% branch** and **100% function** coverage. Deployment build (`wrangler deploy --dry-run`): **84.29 KiB**, **19.74 KiB gzipped**. Regression coverage extends the Gemini 4 suites to `gemini-4-neon` and the allowlisted `gemini-4-neon-cyber-permissive`: capability flags, `/v1/models` advertisement (`gemini-4-neon` only, raising the service-account list from 75 to 81 variants), `XHIGH` for `xhigh`/`max`/`-max` on Neon and Hydrogen only (other models still fold to `HIGH`), `LOW` clamping for `none`/`minimal`/`-nothinking`, removal of unsupported sampling/penalty/`n=1` fields on both routes, local 400 rejection of `n != 1`, and native `CONTINUATION` reporting.
+
+Direct native probes against `gemini-4-neon` in `global` before patching confirmed the documented restrictions:
+
+| Probe | Result |
+| --- | --- |
+| No `thinkingConfig` | HTTP 200 · `NEON_OK` · thinking tokens reported (documented default `HIGH`) |
+| `thinkingLevel: "LOW"` / `"MEDIUM"` / `"HIGH"` / `"XHIGH"` | HTTP 200 · `NEON_OK` |
+| `thinkingLevel: "MINIMAL"` | HTTP 400 · `Thinking level is unsupported: THINKING_LEVEL_MINIMAL` |
+| `thinkingBudget` | HTTP 400 · `Thinking budget is not supported for this model` |
+| `frequencyPenalty` / `presencePenalty` | HTTP 400 · `Penalty is not enabled for this model` |
+| `temperature` / `topP` / `topK` | HTTP 200 (documented as ignored) |
+| `gemini-4-neon-cyber-permissive` | HTTP 404 for a project outside the allowlist; kept unadvertised |
+
+Real upstream checks ran on Linux with Node 24.22.3 and an existing gcloud login against `gemini-4-neon` in `global`, using the patched converters:
+
+| API route | Scenarios | Result |
+| --- | ---: | --- |
+| Project-scoped native GenerateContent | 7 | All passed (6.40–28.92 s per scenario) |
+| Project-scoped OpenAI compatibility | 7 | All passed (2.11–6.90 s per scenario) |
+| **Total** | **14** | **14 passed, 0 failed; 16 HTTP requests, no retries (1 min 57 s)** |
+
+Each route covered parameter filtering with `reasoning_effort: "none"` (`LOW`), `-nothinking` streaming, `-max` (`XHIGH`), JSON Schema output, a signed function-call round trip, and streaming/non-streaming Responses conversion. No production deployment was performed for this validation.
+
+Run the reproducible converter checks with `npm run test:neon:gcloud`; see [test instructions](../test/README.md#gemini-4-checks-with-an-existing-gcloud-login). `gemini-4-neon` keeps the upstream default (`HIGH`) when no effort is given, clamps `none`/`minimal`/`-nothinking` to `LOW`, and maps `xhigh`/`max`/`-max` to `XHIGH`. The cyber-permissive variant follows the same rules per Google's guide but was not callable from the test project. These results do **not** validate Express-key credentials, image/document input, or long decode on Neon. See [Google's Neon guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-neon).
+
+## Gemini 4 Hydrogen compatibility, v2.1.5 — 2026-11-16
+
+The compatibility release passed `npm run verify`: **296/296 unit tests**, with **99.84% line**, **93.63% branch** and **100% function** coverage. Deployment build: **84.13 KiB**, **19.73 KiB gzipped**, **1 ms startup time** reported by Wrangler. Regression coverage includes the `gemini-4-hydrogen` capability flags, `/v1/models` advertisement (raising the service-account list from 69 to 75 variants), `XHIGH` for `xhigh`/`max`/`-max` on Hydrogen only (other models still fold to `HIGH`), `LOW` clamping for `none`/`minimal`/`-nothinking`, removal of unsupported sampling/penalty/`n=1` fields on both routes, local 400 rejection of `n != 1`, and native `CONTINUATION` reporting.
+
+Direct native probes against `gemini-4-hydrogen` in `global` before patching confirmed the documented restrictions:
+
+| Probe | Result |
+| --- | --- |
+| No `thinkingConfig` | HTTP 200 · thinking tokens reported (default `HIGH`) |
+| `thinkingLevel: "LOW"` / `"XHIGH"` | HTTP 200 |
+| `thinkingLevel: "MINIMAL"` | HTTP 400 · `Thinking level is unsupported: THINKING_LEVEL_MINIMAL` |
+| `thinkingBudget` | HTTP 400 · `Thinking budget is not supported for this model` |
+| `frequencyPenalty` | HTTP 400 · `Penalty is not enabled for this model` |
+| `temperature` / `topP` / `topK` | HTTP 200 (documented as ignored) |
+
+Real upstream checks ran on Linux with Node 24.22.3 and an existing gcloud login against `gemini-4-hydrogen` in `global`:
+
+| Run | API route | Scenarios | Result |
+| --- | --- | ---: | --- |
+| Initial full run | Native GenerateContent + OpenAI compatibility | 14 | 11 passed, 3 failed on upstream 429 after bounded retries (21 HTTP requests) |
+| Targeted rerun | OpenAI compatibility tool round trip + both Responses scenarios | 3 | **3/3 passed** (4 HTTP requests) |
+| **Combined coverage** | **Both project-scoped routes** | **14** | **All 14 scenarios verified** |
+
+The three initial failures were `RESOURCE_EXHAUSTED` responses unrelated to request content. Each route covered parameter filtering with `reasoning_effort: "none"` (`LOW`), `-nothinking` streaming, `-max` (`XHIGH`), JSON Schema output, a signed function-call round trip, and streaming/non-streaming Responses conversion.
+
+After deploying v2.1.5 to Cloudflare Workers (service-account authentication, `global` location), production checks verified all endpoints end to end:
+
+| Production check | Result | Wall time |
+| --- | --- | ---: |
+| `GET /` health and `GET /v1/models` | HTTP 200 · **75 model variants** (including 6 `[PAY] gemini-4-hydrogen*` ids) | 0.252 s / 0.048 s |
+| Chat `n=2` local validation | HTTP 400 · `only supports n=1` before contacting Vertex | 0.047 s |
+| Chat (`[PAY] gemini-4-hydrogen`, `reasoning_effort: "none"`, filtered penalties/sampling) | HTTP 200 · `HYDROGEN_CF_OK` · stop (41 in, 39 out, 29 reasoning) | 1.60 s |
+| Chat streaming (`[PAY] gemini-4-hydrogen-nothinking` overriding `high`) | HTTP 200 · `HYDROGEN_CF_OK` · `[DONE]` (41 in, 10 out) | 14.03 s |
+| Chat (`[PAY] gemini-4-hydrogen`, effort omitted) | HTTP 200 · `HYDROGEN_CF_OK` · stop (56 reasoning) | 2.35 s |
+| Chat streaming (`[PAY] gemini-4-hydrogen`, `reasoning_effort: "xhigh"`) | HTTP 200 · `HYDROGEN_CF_OK` · `[DONE]` (222 reasoning) | 4.48 s |
+| Chat (`[PAY] gemini-4-hydrogen-max` overriding `low`) | HTTP 200 · `HYDROGEN_CF_OK` · stop (117 reasoning) | 2.54 s |
+| Chat (`[PAY] gemini-4-hydrogen-openai`, `reasoning_effort: "xhigh"`) | HTTP 200 · `HYDROGEN_CF_OK` · stop (244 reasoning) | 2.77 s |
+| Responses (`[PAY] gemini-4-hydrogen`, `reasoning.effort: "minimal"`) | HTTP 200 · completed · `HYDROGEN_CF_OK` (41 in, 44 out) | 1.57 s |
+| Responses streaming (`[PAY] gemini-4-hydrogen`, `reasoning.effort: "xhigh"`) | HTTP 200 · `HYDROGEN_CF_OK` · completed event (41 in, 144 out) | 1.28 s |
+| Chat (`[PAY] gemini-4-hydrogen-search`) | HTTP 200 · grounded one-sentence answer · stop | 6.67 s |
+
+Run the reproducible converter checks with `npm run test:hydrogen:gcloud`; see [test instructions](../test/README.md#gemini-4-checks-with-an-existing-gcloud-login). `gemini-4-hydrogen` keeps the upstream default (`HIGH`) when no effort is given, clamps `none`/`minimal`/`-nothinking` to `LOW`, and maps `xhigh`/`max`/`-max` to `XHIGH`. These results do **not** validate Express-key credentials, image/document input, or long decode on Hydrogen. See [Google's Hydrogen guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-hydrogen).
+
+## Gemini 4 Carbon compatibility, v2.1.4 — 2026-11-12
+
+The compatibility release passed `npm run verify`: **294/294 unit tests**, with **99.84% line**, **93.60% branch** and **100% function** coverage. Deployment build: **83.82 KiB**, **19.68 KiB gzipped**, **6 ms startup time** reported by Wrangler. Regression coverage includes `gemini-4-carbon` and allowlist `gemini-4-carbon-cyber-permissive` capability flags, `/v1/models` advertisement (`gemini-4-carbon` only, raising the service-account list from 63 to 69 variants), thinking-level clamping, removal of unsupported sampling/penalty/`n=1` fields on both routes, local 400 rejection of `n != 1`, native `CONTINUATION` reporting, and Office/OpenDocument/plain-text URL MIME mapping.
+
+Before patching, probing `gemini-4-carbon` through the deployed v2.1.3 Cloudflare Worker (service-account route) returned HTTP 200 and `CARBON_CF_OK` (40 input, 9 output tokens) on a clean request, while `reasoning_effort: "none"` reproduced upstream HTTP 400 (`Thinking level is unsupported: THINKING_LEVEL_MINIMAL`). Direct upstream probes also confirmed HTTP 400 (`Penalty is not enabled for this model`) when forwarding penalties.
+
+Real upstream checks ran on Linux with Node 24.22.2 and an existing gcloud login against `gemini-4-carbon` in `global`:
+
+| Run | API route | Scenarios | Result |
+| --- | --- | ---: | --- |
+| Initial full run (old 180 s script timeout) | Native GenerateContent + OpenAI compatibility | 14 | 12 passed, 2 aborted at 180 s during `global` queue waits (17 HTTP requests, 1 recovered 429) |
+| Targeted rerun (300 s script timeout) | Native structured output + OpenAI `-nothinking` stream | 2 | **2/2 passed** (21.29 s and 22.62 s; 2 HTTP requests, no retries) |
+| **Combined coverage** | **Both project-scoped routes** | **14** | **All 14 scenarios verified** |
+
+During the initial run, upstream `global` queue waits ranged from 22.49 s to 176.76 s per call; aligning the test script timeout with the Worker's 300 s `STREAM_START_TIMEOUT_MS` resolved the two client-side aborts. Each route covered parameter filtering with `reasoning_effort: "none"` (`LOW`), `-nothinking` streaming, `-max`, JSON Schema output, a signed function-call round trip, and streaming/non-streaming Responses conversion. Direct probes also verified native `googleSearch`, OpenAI `web_search_options`, `stop` and `seed`.
+
+After deploying v2.1.4 to Cloudflare Workers (service-account authentication, `global` location), production checks verified all endpoints end to end:
+
+| Production check | Result | Wall time |
+| --- | --- | ---: |
+| `GET /` health and `GET /v1/models` | HTTP 200 · **69 model variants** (including 6 `[PAY] gemini-4-carbon*` ids) | 0.077 s / 0.026 s |
+| Chat `n=2` local validation | HTTP 400 · `only supports n=1` before contacting Vertex | 0.027 s |
+| Chat (`[PAY] gemini-4-carbon`, `reasoning_effort: "none"`, filtered penalties/sampling) | HTTP 200 · `CARBON_CF_OK` · stop (40 in, 9 out) | 31.15 s |
+| Chat streaming (`[PAY] gemini-4-carbon-nothinking` overriding `high`) | HTTP 200 · `CARBON_CF_OK` · `[DONE]` (after one transient 524 during upstream queue hold) | 17.39 s |
+| Responses (`[PAY] gemini-4-carbon`, `reasoning.effort: "minimal"`) | HTTP 200 · completed · `CARBON_CF_OK` (40 in, 9 out) | 31.06 s |
+| Responses streaming (`[PAY] gemini-4-carbon`, `reasoning.effort: "minimal"`) | HTTP 200 · `CARBON_CF_OK` · completed event (40 in, 9 out) | 30.84 s |
+
+Run the reproducible converter checks with `npm run test:carbon:gcloud`; see [test instructions](../test/README.md#gemini-4-checks-with-an-existing-gcloud-login). As with Argon, `gemini-4-carbon` defaults to `MEDIUM` (`gemini-4-carbon-cyber-permissive` defaults to `HIGH`), clamps `none`/`minimal`/`-nothinking` to `LOW`, and reports native `CONTINUATION` as partial output (`length` / `response.incomplete`). See [Google's Carbon guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-carbon).
 
 ## Thinking-level checks, v2.1.3 — 2026-10-15
 
@@ -55,7 +155,7 @@ Real upstream checks ran on Linux with Node 24.18.0 and an existing gcloud login
 
 Each route covered parameter filtering with minimum thinking, the `-nothinking` and `-max` variants, Chat streaming, JSON Schema output, a signed function-call round trip, and both streaming and non-streaming Responses conversion. An earlier minimal direct native probe also returned HTTP 200 and `ARGON_OK`.
 
-Run the reproducible checks with `npm run test:argon:gcloud`; see [test instructions](../test/README.md#argon-checks-with-an-existing-gcloud-login). These results validate real Vertex calls and the conversion code. They do **not** validate Express-key credentials, service-account token exchange, a deployed Cloudflare Worker, search/image generation, or long decode. No production deployment was performed for this validation.
+Run the reproducible checks with `npm run test:argon:gcloud`; see [test instructions](../test/README.md#gemini-4-checks-with-an-existing-gcloud-login). These results validate real Vertex calls and the conversion code. They do **not** validate Express-key credentials, service-account token exchange, a deployed Cloudflare Worker, search/image generation, or long decode. No production deployment was performed for this validation.
 
 Argon keeps the upstream default thinking level (`medium`); `none`, `minimal` and `-nothinking` select `low`, and `-max` selects `high`. Both upstream routes omit ignored sampling controls, unsupported penalties and `n=1`; other `n` values return a local 400. Long decode is not implemented: outputs beyond the per-request limit require the native `v1beta1` continuation protocol. Native `CONTINUATION` results are reported as partial output (`length` / `response.incomplete`). See [Google's Argon guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon).
 
@@ -221,8 +321,6 @@ The following numbers are retained from earlier committed READMEs and Releases. 
 
 | Version / source | Environment and scope | Recorded measurement |
 | --- | --- | --- |
-| [v1.0.0 README][v1] | Initial release | No recorded test duration or CPU benchmark |
-| [Post-v1.0 README][legacy] | Legacy estimate; measurement method unspecified | Image JSON parsing/conversion: **50–130 ms CPU** |
 | [v2.0.0 README][v2] | Local text conversion only | **~0.01 ms CPU** |
 | [v2.0.0 README][v2] | Local workerd, real default image reply, 2.9 MB base64 | **1.9 ms CPU** |
 | [v2.0.0 README][v2] | Local workerd, 2K image, 11.6 MB base64 | **8.5 ms CPU** |
@@ -254,8 +352,6 @@ These corrected v2.1.0 measurements came from `wrangler tail` request `cpuTime`,
 
 CPU time does not include network waiting. See [Cloudflare's limits](https://developers.cloudflare.com/workers/platform/limits/) for CPU, memory and request budgets. For the later v2.1.1 samples, see the production follow-up above; the fixtures differ.
 
-[v1]: https://github.com/workHMZ/vertex2openai-cf/blob/v1.0.0/README.md
-[legacy]: https://github.com/workHMZ/vertex2openai-cf/blob/ea482a2/README.md
 [v2]: https://github.com/workHMZ/vertex2openai-cf/blob/v2.0.0/README.md
 [v201]: https://github.com/workHMZ/vertex2openai-cf/releases/tag/v2.0.1
 [v21]: https://github.com/workHMZ/vertex2openai-cf/blob/v2.1.0/README.md
